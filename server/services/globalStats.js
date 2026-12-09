@@ -12,6 +12,9 @@
  * never per group, mode or size. Left out entirely: the demo group, custom (non-Group-Ironman) and dev-only groups.
  * Unlisted groups count in the numbers but are never named (they are sent without id and name).
  *
+ * One listed group's breakdown (XP per skill, boss kills per boss, and each member's share of both) is kept beside the
+ * stats rather than sent in them, so the page stays small: globalGroupDetail(id) serves it to the spotlight cards' pop-over.
+ *
  * "This week", "this month" and "this year" (7, 30 and 365 days) count back from the newest daily snapshot (normally today), so the page still makes
  * sense if a sync is late. The result is built once and kept for 10 minutes.
  */
@@ -22,14 +25,14 @@ const { slugFor } = require('../utils/groupSlugs');   // the group's address nam
 const CACHE_MS = 10 * 60 * 1000;
 const ONLINE_MS = 5 * 60 * 1000;  // "online now": the plugin was heard from in the last 5 minutes
 const RECENT_MAX = 150;           // newest 99s/120s and drops sent for the lists (the counts use all of them)
-let cache = null;                 // { at, value }
+let cache = null;                 // { at, value, details }
 
 const dayBefore = (isoDate, days) => new Date(Date.parse(isoDate + 'T00:00:00Z') - days * 86400000).toISOString().slice(0, 10);
 const parseJson = s => { try { return JSON.parse(s); } catch { return null; } };
 const hasColumn = (table, col) => { try { return db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === col); } catch { return false; } };
 const hasTable = name => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
 const add = (obj, key, n) => { obj[key] = (obj[key] ?? 0) + n; };
-const CLUE_FIELDS = ['Clue Scrolls Easy', 'Clue Scrolls Medium', 'Clue Scrolls Hard', 'Clue Scrolls Elite', 'Clue Scrolls Master'];
+const { CLUE_FIELDS } = require('../utils/clueHistory');
 const CLUE_TIERS = ['easy', 'medium', 'hard', 'elite', 'master'];          // the same order, as metric snapshots name them
 
 // "I killed 17 Hermods." -> 17, "I killed  The Gate of Elidinis." -> 1
@@ -38,7 +41,44 @@ const batchKills = text => {
   return m ? Math.max(1, parseInt(m[1].replace(/,/g, ''), 10) || 1) : 1;
 };
 
-function build() {
+// What one listed group did in each period, for the spotlight pop-over. Numbers keyed by name: skill, boss or player.
+const emptyDetail = () => ({
+  skills: { week: {}, month: {}, year: {} }, bosses: { week: {}, month: {}, year: {} },
+  memberXp: { week: {}, month: {}, year: {} }, memberKills: { week: {}, month: {}, year: {} },
+});
+
+// Where clues gained in a period are counted from: { first() -> Map(player -> tiers at their first record),
+// at(day) -> Map(player -> tiers at their newest record on or before that day) }, tiers as [easy .. master]
+// (null for a tier the record does not have). null when there is no usable history yet.
+function clueHistory(anchor) {
+  if (hasTable('metric_snapshots')) {                                     // 2.0
+    const tiersOf = json => { const c = parseJson(json)?.clues; return c ? CLUE_TIERS.map(t => (Number.isFinite(c[t]) ? c[t] : null)) : null; };
+    const first = db.prepare(`SELECT m.player_id, m.data_json FROM metric_snapshots m
+      JOIN (SELECT player_id, MIN(taken_at) t FROM metric_snapshots GROUP BY player_id) b ON b.player_id = m.player_id AND b.t = m.taken_at`);
+    const at = db.prepare(`SELECT m.player_id, m.data_json FROM metric_snapshots m
+      JOIN (SELECT player_id, MAX(taken_at) t FROM metric_snapshots WHERE taken_at <= ? GROUP BY player_id) b ON b.player_id = m.player_id AND b.t = m.taken_at`);
+    return {
+      first: () => new Map(first.all().map(r => [r.player_id, tiersOf(r.data_json)])),
+      at: day => new Map(at.all(day + 'T23:59:59Z').map(r => [r.player_id, tiersOf(r.data_json)])),
+    };
+  }
+  if (!hasColumn('snapshots', 'clues_json')) return null;                 // 1.x before the column was added
+  // 1.x: usable once there is a day of clue history before the newest snapshot day
+  if (!db.prepare('SELECT 1 FROM snapshots WHERE clues_json IS NOT NULL AND snapshot_date < ? LIMIT 1').get(anchor)) return null;
+  const tiersOf = json => { const t = parseJson(json); return Array.isArray(t) && t.length === 5 ? t.map(n => (Number.isFinite(n) ? n : null)) : null; };
+  const first = db.prepare(`SELECT s.player_id, s.clues_json FROM snapshots s
+    JOIN (SELECT player_id, MIN(snapshot_date) d FROM snapshots WHERE clues_json IS NOT NULL GROUP BY player_id) b
+      ON b.player_id = s.player_id AND b.d = s.snapshot_date`);
+  const at = db.prepare(`SELECT s.player_id, s.clues_json FROM snapshots s
+    JOIN (SELECT player_id, MAX(snapshot_date) d FROM snapshots WHERE clues_json IS NOT NULL AND snapshot_date <= ? GROUP BY player_id) b
+      ON b.player_id = s.player_id AND b.d = s.snapshot_date`);
+  return {
+    first: () => new Map(first.all().map(r => [r.player_id, tiersOf(r.clues_json)])),
+    at: day => new Map(at.all(day).map(r => [r.player_id, tiersOf(r.clues_json)])),
+  };
+}
+
+function buildAll() {
   const isV2 = hasColumn('groups', 'is_demo');
   // groups that count: real Group Ironman groups (in 2.0 not the demo)
   const groups = db.prepare(`
@@ -59,6 +99,9 @@ function build() {
   const players = db.prepare('SELECT id, rsn, group_id, stats_json FROM players').all().filter(p => groupById.has(p.group_id));
   const playerById = new Map(players.map(p => [p.id, p]));
   const groupOf = id => groupById.get(playerById.get(id)?.group_id);
+  // the per-group breakdown, only for listed groups (unlisted ones are never named, so never looked up)
+  const details = new Map();
+  const detailOf = g => (g.unlisted ? null : (details.get(g.id) ?? details.set(g.id, emptyDetail()).get(g.id)));
   // XP per skill and boss kills, per mode and size: "regular|5" -> { skills: { week, month, year }, bosses: { week, month, year } }
   const buckets = {};
   const bucket = g => (buckets[g.type + '|' + g.size] ??= { type: g.type, size: g.size, skills: periodsEmpty(), bosses: periodsEmpty() });
@@ -94,13 +137,16 @@ function build() {
       if (!now?.Overall || !b?.total_xp) continue;            // a failed sync (0 XP) would look like a huge gain
       const gain = Math.max(0, now.Overall - b.total_xp);
       playerGain[key].set(p.id, gain);
+      const g = groupById.get(p.group_id);
+      const det = gain > 0 ? detailOf(g) : null;
+      if (det) det.memberXp[key][p.rsn] = gain;
       const old = parseJson(b.skills_json);
       if (old && gain > 0) {
-        const sk = bucket(groupById.get(p.group_id)).skills[key];
+        const sk = bucket(g).skills[key];
         for (const [skill, xp] of Object.entries(now)) {
           if (skill === 'Overall') continue;
           const d = xp - (old[skill]?.xp ?? xp);
-          if (d > 0) add(sk, skill, d);
+          if (d > 0) { add(sk, skill, d); if (det) add(det.skills[key], skill, d); }
         }
       }
     }
@@ -117,8 +163,10 @@ function build() {
     if (w > 0) g.activeWeek++;
   }
 
-  // clue scrolls completed (public hiscores, all five tiers added up). Every version has today's count; 2.0 also keeps
-  // dated metric snapshots (up to 120 days), so there clues gained in a period can be worked out too.
+  // clue scrolls completed (public hiscores, all five tiers added up). Every version has today's count. Clues gained in a
+  // period come from dated history: 2.0's metric snapshots (up to 120 days), or else the clue counts kept with the daily
+  // snapshots (snapshots.clues_json, 1.x). That history only starts when it is first deployed, so until it holds a day
+  // before the newest one there is nothing to count from and the page shows the all-time count instead.
   // Per player and tier: clueNow id -> [easy, medium, hard, elite, master]; cluePeriod[period] id -> the same, gained.
   const clueNow = new Map();
   for (const p of players) {
@@ -128,17 +176,13 @@ function build() {
     clueNow.set(p.id, tiers);
     groupById.get(p.group_id).clues += tiers.reduce((s, n) => s + n, 0);
   }
-  const clueGains = hasTable('metric_snapshots');
+  const clueSource = clueHistory(anchor);
+  const clueGains = !!clueSource;
   const cluePeriod = { week: new Map(), month: new Map(), year: new Map() };
   if (clueGains) {
-    const tiersOf = json => { const c = parseJson(json)?.clues; return c ? CLUE_TIERS.map(t => (Number.isFinite(c[t]) ? c[t] : null)) : null; };
-    const firstClue = new Map(db.prepare(`SELECT m.player_id, m.data_json FROM metric_snapshots m
-      JOIN (SELECT player_id, MIN(taken_at) t FROM metric_snapshots GROUP BY player_id) b ON b.player_id = m.player_id AND b.t = m.taken_at`)
-      .all().map(r => [r.player_id, tiersOf(r.data_json)]));
-    const clueAt = db.prepare(`SELECT m.player_id, m.data_json FROM metric_snapshots m
-      JOIN (SELECT player_id, MAX(taken_at) t FROM metric_snapshots WHERE taken_at <= ? GROUP BY player_id) b ON b.player_id = m.player_id AND b.t = m.taken_at`);
+    const firstClue = clueSource.first();
     for (const [key, cut] of Object.entries(periods)) {
-      const base = new Map(clueAt.all(cut + 'T23:59:59Z').map(r => [r.player_id, tiersOf(r.data_json)]));
+      const base = clueSource.at(cut);
       for (const [id, now] of clueNow) {
         const b = base.get(id) ?? firstClue.get(id);
         if (!b) continue;
@@ -157,7 +201,12 @@ function build() {
     for (const r of rows) {
       const g = groupOf(r.player_id); if (!g) continue;
       const boss = BOSS_KILL_PATTERNS.find(b => b.pattern.test(r.text + ' ' + (r.details || '')));
-      if (boss) { const n = batchKills(r.text); add(bucket(g).bosses[key], boss.label, n); g.bossKills[key] += n; }
+      if (!boss) continue;
+      const n = batchKills(r.text);
+      add(bucket(g).bosses[key], boss.label, n);
+      g.bossKills[key] += n;
+      const det = detailOf(g);
+      if (det) { add(det.bosses[key], boss.label, n); add(det.memberKills[key], playerById.get(r.player_id).rsn, n); }
     }
   }
 
@@ -235,14 +284,35 @@ function build() {
       year: pluginPeriod(periods.year),
     };
   }
-  return out;
+  return { value: out, details };
+}
+
+const build = () => buildAll().value;
+
+function fresh() {
+  if (!cache || Date.now() - cache.at >= CACHE_MS) cache = { at: Date.now(), ...buildAll() };
+  return cache;
 }
 
 function globalStats() {
-  if (cache && Date.now() - cache.at < CACHE_MS) return cache.value;
-  const value = build();
-  cache = { at: Date.now(), value };
-  return value;
+  return fresh().value;
 }
 
-module.exports = { globalStats, _build: build, _clearCache: () => { cache = null; } };
+// { group, periods, skills, bosses, memberXp, memberKills } for a listed group, each list as [name, number] pairs,
+// largest first, per period ({ week, month, year }); null for an unknown or unlisted group.
+function globalGroupDetail(id) {
+  const { value, details, at } = fresh();
+  const group = value.groups.find(g => g.id === id);
+  if (!group) return null;
+  const d = details.get(id) ?? emptyDetail();         // a listed group with nothing gained yet: empty lists
+  const sorted = byPeriod => Object.fromEntries(Object.entries(byPeriod)
+    .map(([k, m]) => [k, Object.entries(m).sort((a, b) => b[1] - a[1])]));
+  return {
+    updatedAt: new Date(at).toISOString(),
+    group: { id: group.id, name: group.name, slug: group.slug, type: group.type, size: group.size, members: group.members },
+    periods: value.periods,
+    skills: sorted(d.skills), bosses: sorted(d.bosses), memberXp: sorted(d.memberXp), memberKills: sorted(d.memberKills),
+  };
+}
+
+module.exports = { globalStats, globalGroupDetail, _build: build, _clearCache: () => { cache = null; } };

@@ -6,6 +6,7 @@ const { saveActivities, autoLogDrops, autoDetectDiaries, autoCountBossKills, aut
 const { checkGroupAuth } = require('../utils/auth');
 const { notifyGoalCompleted } = require('../services/discord');
 const { createRateLimiter } = require('../utils/rateLimit');
+const { saveClueSnapshot } = require('../utils/clueHistory');
 
 // Sync endpoints fan out to Jagex's hiscores/RuneMetrics APIs and are intentionally
 // open to any viewer (not just canWrite) so guests can refresh a public group.
@@ -281,6 +282,7 @@ router.post('/:id/sync', syncOneLimiter, async (req, res) => {
         skills_json = excluded.skills_json
       WHERE snapshots.skills_json IS NULL
     `).run(player.id, today, data.totalXp, data.totalLevel, JSON.stringify(data.skills));
+    saveClueSnapshot(player.id, today, data.activities);
 
     autoCompleteGoals(player.id, data.skills);
 
@@ -377,6 +379,7 @@ router.post('/sync-all/:groupId', syncAllLimiter, async (req, res) => {
           skills_json = excluded.skills_json
         WHERE snapshots.skills_json IS NULL
       `).run(player.id, today, data.totalXp, data.totalLevel, JSON.stringify(data.skills));
+      saveClueSnapshot(player.id, today, data.activities);
 
       autoCompleteGoals(player.id, data.skills);
 

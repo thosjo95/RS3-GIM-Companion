@@ -329,6 +329,9 @@ try { db.exec("ALTER TABLE rs3_gear_items ADD COLUMN requirements_json TEXT DEFA
 try { db.exec('ALTER TABLE rs3_gear_items ADD COLUMN quest TEXT'); } catch {}
 try { db.exec('ALTER TABLE groups ADD COLUMN gim_type TEXT DEFAULT \'regular\''); } catch {}
 try { db.exec('ALTER TABLE groups ADD COLUMN gim_size INTEGER DEFAULT 5'); } catch {}
+// snapshots.clues_json: the clue scrolls completed that day, [easy, medium, hard, elite, master] (utils/clueHistory.js),
+// so the Global Leaderboard can count clues gained per week / month / year
+try { db.exec('ALTER TABLE snapshots ADD COLUMN clues_json TEXT'); } catch {}
 try { db.exec('ALTER TABLE groups ADD COLUMN password_hash TEXT'); } catch {}
 // PBKDF2 salt for the group secret. NULL means the row still has a legacy
 // unsalted-SHA256 hash — checkGroupAuth transparently upgrades it to PBKDF2

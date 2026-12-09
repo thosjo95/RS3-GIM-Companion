@@ -7,6 +7,7 @@ const { fetchHiscores, calcCombatLevel, sanitizeRSN } = require('../services/run
 const { hashPassword, verifyGroupPassword, checkGroupAuth } = require('../utils/auth');
 const { sendTestWebhook, isValidDiscordWebhookUrl, DEFAULT_EVENTS } = require('../services/discord');
 const { createRateLimiter } = require('../utils/rateLimit');
+const { saveClueSnapshot } = require('../utils/clueHistory');
 
 // Lookup/refresh fan out to RS3 hiscores; keep them usable but not hammer-able.
 const lookupLimiter = createRateLimiter({ windowMs: 60_000, max: 15 });
@@ -386,6 +387,7 @@ router.post('/setup', async (req, res) => {
         ON CONFLICT(player_id, snapshot_date) DO UPDATE SET
           total_xp = excluded.total_xp, total_level = excluded.total_level, skills_json = excluded.skills_json
       `).run(player.id, today, data.totalXp, data.totalLevel, JSON.stringify(data.skills));
+      saveClueSnapshot(player.id, today, data.activities);
 
       synced.push(player.rsn);
     } catch (err) {

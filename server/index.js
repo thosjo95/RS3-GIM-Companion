@@ -113,6 +113,7 @@ cron.schedule('0 */2 * * *', async () => {
 // Runs at midnight every day — syncs hiscores (skills, clue scrolls, RuneScore).
 cron.schedule('0 0 * * *', async () => {
   const { fetchHiscores, fetchPlayerEvents, calcCombatLevel } = require('./services/runescape');
+  const { saveClueSnapshot } = require('./utils/clueHistory');
   const { saveActivities, autoLogDrops, autoDetectDiaries, autoCountBossKills, autoDetectLevelMilestones, autoCompleteQuestGoals } = require('./services/activitySync');
 
   const players = db.prepare('SELECT * FROM players').all();
@@ -158,6 +159,7 @@ cron.schedule('0 0 * * *', async () => {
         VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(player_id, snapshot_date) DO NOTHING
       `).run(player.id, today, data.totalXp, data.totalLevel, JSON.stringify(data.skills));
+      saveClueSnapshot(player.id, today, data.activities);
 
       if (rm?.activities) {
         const newActivities = saveActivities(player.id, rm.activities);

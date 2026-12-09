@@ -45,6 +45,7 @@ export const api = {
   getGroup: (id) => request(`/groups/${id}`),
   getGroupRank: (id) => request(`/groups/${id}/rank`),
   getGlobalStats: () => request('/global/stats'),
+  getGlobalGroupDetail: (id) => request(`/global/group/${encodeURIComponent(id)}`),
   searchGroups:  (name)          => request(`/groups/search?name=${encodeURIComponent(name)}`),
   browseGroups:  (limit = 25)    => request(`/groups/search?limit=${limit}`),
   createGroup: (body) => request('/groups', { method: 'POST', body }),
