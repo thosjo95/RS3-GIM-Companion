@@ -39,7 +39,7 @@ export default function HeaderStats({ group }) {
   const items = [
     { node: <RsIcon name="group" fallback="👥" size={15} />, value: players.length, tip: 'Members' },
     ...(rank?.rank ? [{ node: <RsIcon name="leaderboards" fallback="🏆" size={15} />, value: `#${rank.rank.toLocaleString()}`, tip: `Rank on the official Group Ironman hiscores (of ${rank.total.toLocaleString()} groups). Click to open your group on RuneScape.com`,
-      href: `https://rs.runescape.com/hiscores/group-ironman/${type}/${group.gim_size ?? 5}/${encodeURIComponent((group.group_rsn || group.name || '').trim())}` }] : []),
+      href: `https://rs.runescape.com/hiscores/group-ironman/${type}/group/${encodeURIComponent((group.group_rsn || group.name || '').trim())}` }] : []),
     { node: <XpBadge />, value: fmtXp(s.xp), tip: 'Total XP of the group' },
     { node: <RsIcon name="overview" fallback="📊" size={15} />, value: s.levels.toLocaleString(), tip: 'Total levels of the group' },
     { node: <RsIcon name="fire" fallback="🔥" size={15} />, value: s.hasWeekly ? `${s.active}/${players.length}` : '–', tip: 'Members who earned XP in the past 7 days' },
