@@ -32,7 +32,7 @@ const parseJson = s => { try { return JSON.parse(s); } catch { return null; } };
 const hasColumn = (table, col) => { try { return db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === col); } catch { return false; } };
 const hasTable = name => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
 const add = (obj, key, n) => { obj[key] = (obj[key] ?? 0) + n; };
-const CLUE_FIELDS = ['Clue Scrolls Easy', 'Clue Scrolls Medium', 'Clue Scrolls Hard', 'Clue Scrolls Elite', 'Clue Scrolls Master'];
+const { CLUE_FIELDS } = require('../utils/clueHistory');
 const CLUE_TIERS = ['easy', 'medium', 'hard', 'elite', 'master'];          // the same order, as metric snapshots name them
 
 // "I killed 17 Hermods." -> 17, "I killed  The Gate of Elidinis." -> 1
@@ -46,6 +46,37 @@ const emptyDetail = () => ({
   skills: { week: {}, month: {}, year: {} }, bosses: { week: {}, month: {}, year: {} },
   memberXp: { week: {}, month: {}, year: {} }, memberKills: { week: {}, month: {}, year: {} },
 });
+
+// Where clues gained in a period are counted from: { first() -> Map(player -> tiers at their first record),
+// at(day) -> Map(player -> tiers at their newest record on or before that day) }, tiers as [easy .. master]
+// (null for a tier the record does not have). null when there is no usable history yet.
+function clueHistory(anchor) {
+  if (hasTable('metric_snapshots')) {                                     // 2.0
+    const tiersOf = json => { const c = parseJson(json)?.clues; return c ? CLUE_TIERS.map(t => (Number.isFinite(c[t]) ? c[t] : null)) : null; };
+    const first = db.prepare(`SELECT m.player_id, m.data_json FROM metric_snapshots m
+      JOIN (SELECT player_id, MIN(taken_at) t FROM metric_snapshots GROUP BY player_id) b ON b.player_id = m.player_id AND b.t = m.taken_at`);
+    const at = db.prepare(`SELECT m.player_id, m.data_json FROM metric_snapshots m
+      JOIN (SELECT player_id, MAX(taken_at) t FROM metric_snapshots WHERE taken_at <= ? GROUP BY player_id) b ON b.player_id = m.player_id AND b.t = m.taken_at`);
+    return {
+      first: () => new Map(first.all().map(r => [r.player_id, tiersOf(r.data_json)])),
+      at: day => new Map(at.all(day + 'T23:59:59Z').map(r => [r.player_id, tiersOf(r.data_json)])),
+    };
+  }
+  if (!hasColumn('snapshots', 'clues_json')) return null;                 // 1.x before the column was added
+  // 1.x: usable once there is a day of clue history before the newest snapshot day
+  if (!db.prepare('SELECT 1 FROM snapshots WHERE clues_json IS NOT NULL AND snapshot_date < ? LIMIT 1').get(anchor)) return null;
+  const tiersOf = json => { const t = parseJson(json); return Array.isArray(t) && t.length === 5 ? t.map(n => (Number.isFinite(n) ? n : null)) : null; };
+  const first = db.prepare(`SELECT s.player_id, s.clues_json FROM snapshots s
+    JOIN (SELECT player_id, MIN(snapshot_date) d FROM snapshots WHERE clues_json IS NOT NULL GROUP BY player_id) b
+      ON b.player_id = s.player_id AND b.d = s.snapshot_date`);
+  const at = db.prepare(`SELECT s.player_id, s.clues_json FROM snapshots s
+    JOIN (SELECT player_id, MAX(snapshot_date) d FROM snapshots WHERE clues_json IS NOT NULL AND snapshot_date <= ? GROUP BY player_id) b
+      ON b.player_id = s.player_id AND b.d = s.snapshot_date`);
+  return {
+    first: () => new Map(first.all().map(r => [r.player_id, tiersOf(r.clues_json)])),
+    at: day => new Map(at.all(day).map(r => [r.player_id, tiersOf(r.clues_json)])),
+  };
+}
 
 function buildAll() {
   const isV2 = hasColumn('groups', 'is_demo');
@@ -132,8 +163,10 @@ function buildAll() {
     if (w > 0) g.activeWeek++;
   }
 
-  // clue scrolls completed (public hiscores, all five tiers added up). Every version has today's count; 2.0 also keeps
-  // dated metric snapshots (up to 120 days), so there clues gained in a period can be worked out too.
+  // clue scrolls completed (public hiscores, all five tiers added up). Every version has today's count. Clues gained in a
+  // period come from dated history: 2.0's metric snapshots (up to 120 days), or else the clue counts kept with the daily
+  // snapshots (snapshots.clues_json, 1.x). That history only starts when it is first deployed, so until it holds a day
+  // before the newest one there is nothing to count from and the page shows the all-time count instead.
   // Per player and tier: clueNow id -> [easy, medium, hard, elite, master]; cluePeriod[period] id -> the same, gained.
   const clueNow = new Map();
   for (const p of players) {
@@ -143,17 +176,13 @@ function buildAll() {
     clueNow.set(p.id, tiers);
     groupById.get(p.group_id).clues += tiers.reduce((s, n) => s + n, 0);
   }
-  const clueGains = hasTable('metric_snapshots');
+  const clueSource = clueHistory(anchor);
+  const clueGains = !!clueSource;
   const cluePeriod = { week: new Map(), month: new Map(), year: new Map() };
   if (clueGains) {
-    const tiersOf = json => { const c = parseJson(json)?.clues; return c ? CLUE_TIERS.map(t => (Number.isFinite(c[t]) ? c[t] : null)) : null; };
-    const firstClue = new Map(db.prepare(`SELECT m.player_id, m.data_json FROM metric_snapshots m
-      JOIN (SELECT player_id, MIN(taken_at) t FROM metric_snapshots GROUP BY player_id) b ON b.player_id = m.player_id AND b.t = m.taken_at`)
-      .all().map(r => [r.player_id, tiersOf(r.data_json)]));
-    const clueAt = db.prepare(`SELECT m.player_id, m.data_json FROM metric_snapshots m
-      JOIN (SELECT player_id, MAX(taken_at) t FROM metric_snapshots WHERE taken_at <= ? GROUP BY player_id) b ON b.player_id = m.player_id AND b.t = m.taken_at`);
+    const firstClue = clueSource.first();
     for (const [key, cut] of Object.entries(periods)) {
-      const base = new Map(clueAt.all(cut + 'T23:59:59Z').map(r => [r.player_id, tiersOf(r.data_json)]));
+      const base = clueSource.at(cut);
       for (const [id, now] of clueNow) {
         const b = base.get(id) ?? firstClue.get(id);
         if (!b) continue;
