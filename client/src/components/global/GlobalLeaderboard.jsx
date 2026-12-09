@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { loadGlobalStats } from './globalData';
 import RsIcon from '../RsIcon';
 import { BossIcon, ItemIcon } from '../GameIcon';
@@ -6,6 +6,8 @@ import SkillIcon from '../common/SkillIcon';
 import GimTypeLabel from '../common/GimTypeLabel';
 import { fmtXp } from '../../lib/rs3';
 import { groupPath } from '../../lib/seo';
+import { CLUE_TIERS, ClueIcon } from './clueTiers';
+import SpotlightDetail from './SpotlightDetail';
 
 // The Global Leaderboard: every Group Ironman group tracked on the site, side by side. (The same file is used in 1.x and 2.0.)
 // All numbers come from GET /api/global/stats (rebuilt by the server every 10 minutes). The Mode and Size filter at the
@@ -133,8 +135,13 @@ const GroupLink = ({ name, sub }) => (
 const Empty = ({ children }) => <div className="text-dim" style={{ fontSize: 13 }}>{children}</div>;
 
 // A spotlight card: the winner big, then 2nd and 3rd place below. Every place has a bar against the winner's number,
-// in gold, silver and bronze. Each place is a link to its group.
-function Spotlight({ label, icon, podium, value, sub, onOpen }) {
+// in gold, silver and bronze. A click on a place opens the pop-over with what that group did (onPick(group, place));
+// each place is still a link to its group, so Ctrl or the middle button opens the group in a new tab.
+const picked = (onPick, g, place) => e => {
+  if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+  e.preventDefault(); onPick(g, place);
+};
+function Spotlight({ label, icon, podium, value, sub, onPick }) {
   const [first, ...rest] = podium;
   const top = first ? value(first) : 0;
   const bar = (g, i) => (
@@ -149,8 +156,8 @@ function Spotlight({ label, icon, podium, value, sub, onOpen }) {
       </div>
       {first ? (
         <>
-          <a className="gl-spot-first" href={groupPath(first.id, first.name)}
-            onClick={e => { if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); onOpen(first.id); }}>
+          <a className="gl-spot-first" href={groupPath(first.id, first.name)} title={`See what ${first.name} did`}
+            onClick={picked(onPick, first, 0)}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
               <span className="gl-place" style={{ '--place': RANK_COLORS[0] }}>1</span>
               <GimTypeLabel type={first.type} size={20} iconOnly />
@@ -163,8 +170,8 @@ function Spotlight({ label, icon, podium, value, sub, onOpen }) {
           {rest.length > 0 && (
             <div className="gl-spot-rest">
               {rest.map((g, k) => (
-                <a key={g.id} className="gl-spot-row" href={groupPath(g.id, g.name)} title={`Open ${g.name}`}
-                  onClick={e => { if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); onOpen(g.id); }}>
+                <a key={g.id} className="gl-spot-row" href={groupPath(g.id, g.name)} title={`See what ${g.name} did`}
+                  onClick={picked(onPick, g, k + 1)}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                     <span className="gl-place gl-place-sm" style={{ '--place': RANK_COLORS[k + 1] }}>{k + 2}</span>
                     <GimTypeLabel type={g.type} size={16} iconOnly />
@@ -217,17 +224,6 @@ function PluginStrip({ plugin, period, periodWord }) {
 // ── Clue scrolls: the five tiers side by side, then the top groups and players of the chosen tier ──
 // From the public hiscores. 1.x only has the count completed (all time); 2.0 keeps dated snapshots, so there it follows
 // the week / month / year switch. Follows the Mode and Size filter like every other board.
-const CLUE_TIERS = [
-  { name: 'Easy', file: 'Clue_scroll_%28easy%29.png', color: '#8fd18f' },
-  { name: 'Medium', file: 'Clue_scroll_%28medium%29.png', color: '#7eb8f7' },
-  { name: 'Hard', file: 'Clue_scroll_%28hard%29.png', color: '#d07ef7' },
-  { name: 'Elite', file: 'Sealed_clue_scroll_%28elite%29.png', color: '#f7c97e' },
-  { name: 'Master', file: 'Clue_scroll_%28master%29.png', color: '#f77e7e' },
-];
-const ClueIcon = ({ tier, size = 22 }) => (
-  <img src={`https://runescape.wiki/images/${CLUE_TIERS[tier].file}`} alt="" width={size} height={size} loading="lazy" style={{ objectFit: 'contain', flexShrink: 0 }} />
-);
-
 function ClueBoard({ data, mode, size, period, periodWord, onOpenGroup }) {
   const [tier, setTier] = useState('all');
   const [groupPage, setGroupPage] = useState(0);
@@ -349,6 +345,8 @@ export default function GlobalLeaderboard({ onOpenGroup }) {
   const [playerPage, setPlayerPage] = useState(0);
   const [filter, setFilter] = useState(loadFilter);
   const { mode, size } = filter;
+  const [pick, setPick] = useState(null);             // the spotlight pop-over: { group, kind, period, when, place, ... }
+  const closePick = useCallback(() => setPick(null), []);
 
   useEffect(() => {
     let live = true;
@@ -392,6 +390,7 @@ export default function GlobalLeaderboard({ onOpenGroup }) {
       groupOfMonth: podium(g => g.monthGain),
       groupOfYear: podium(g => g.yearGain),
       bossHunters: podium(g => g.bossKills[period]),
+      clueScrollers: podium(cluesOf),
       ranked: named.map(g => ({ ...g, value: measureOf(g) })).filter(g => g.value > 0).sort((a, b) => b.value - a.value),
       players: data.players.filter(p => pass(p) && p[period] > 0).sort((a, b) => b[period] - a[period]),
       skills: sumMaps(buckets.map(b => b.skills[period])).slice(0, 8),
@@ -424,6 +423,22 @@ export default function GlobalLeaderboard({ onOpenGroup }) {
   const xpValue = key => Object.assign(g => g[key], { label: g => `+${fmtXp(g[key])} XP` });
   const killValue = Object.assign(g => g.bossKills[period], { label: g => `${fmtInt(g.bossKills[period])} kills` });
   const each = (g, key) => g && `${g.members} member${g.members === 1 ? '' : 's'} · ${fmtXp(g[key] / Math.max(1, g.members))} each`;
+  // clue scrolls follow the period in 2.0; 1.x only has the all-time count, so there the card says so
+  const clueWhen = data.clueGains ? periodWord : 'all time';
+  const clueValue = Object.assign(g => (data.clueGains ? g.clueGain?.[period] : g.clues) ?? 0,
+    { label: g => `${fmtInt(clueValue(g))} clue${clueValue(g) === 1 ? '' : 's'}` });
+  // a group's clue tiers and members, from the per-player clue rows the page already has
+  const clueLists = g => {
+    const key = data.clueGains ? { week: 'w', month: 'm', year: 'y' }[period] : 't';
+    const rows = (data.clues || []).filter(c => c.g === g.id && c[key]);
+    const tiers = CLUE_TIERS.map((t, i) => [t.name, rows.reduce((s, c) => s + c[key][i], 0)]).filter(([, n]) => n > 0);
+    const members = rows.map(c => [c.r, c[key].reduce((s, n) => s + n, 0)]).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+    return { things: tiers, members };
+  };
+  // what each card's pop-over shows: XP cards their own period, the boss and clue cards the chosen one
+  const onPickXp = p => (g, place) => setPick({ group: g, kind: 'xp', period: p, when: `this ${p}`, place });
+  const onPickBoss = (g, place) => setPick({ group: g, kind: 'boss', period, when: periodWord, place });
+  const onPickClue = (g, place) => setPick({ group: g, kind: 'clue', period, when: clueWhen, place, total: clueValue(g), clues: clueLists(g) });
 
   return (
     <div className="gl-page">
@@ -472,17 +487,21 @@ export default function GlobalLeaderboard({ onOpenGroup }) {
           sub={data.clueGains ? 'completed, from the hiscores' : 'completed, all time'} />
       </div>
 
-      <div className="grid-3" style={{ marginTop: 16 }}>
-        <Spotlight label="Group of the week" icon="leaderboards" podium={v.groupOfWeek} onOpen={onOpenGroup}
+      <div className="grid-4" style={{ marginTop: 16 }}>
+        <Spotlight label="Group of the week" icon="leaderboards" podium={v.groupOfWeek} onPick={onPickXp('week')}
           value={xpValue('weekGain')} sub={g => each(g, 'weekGain')} />
         {period === 'year'
-          ? <Spotlight label="Group of the year" icon="mastery" podium={v.groupOfYear} onOpen={onOpenGroup}
+          ? <Spotlight label="Group of the year" icon="mastery" podium={v.groupOfYear} onPick={onPickXp('year')}
               value={xpValue('yearGain')} sub={g => each(g, 'yearGain')} />
-          : <Spotlight label="Group of the month" icon="mastery" podium={v.groupOfMonth} onOpen={onOpenGroup}
+          : <Spotlight label="Group of the month" icon="mastery" podium={v.groupOfMonth} onPick={onPickXp('month')}
               value={xpValue('monthGain')} sub={g => each(g, 'monthGain')} />}
-        <Spotlight label={`Boss hunters of the ${period}`} icon="slayer" podium={v.bossHunters} onOpen={onOpenGroup}
+        <Spotlight label={`Boss hunters of the ${period}`} icon="slayer" podium={v.bossHunters} onPick={onPickBoss}
           value={killValue} sub={() => "boss kills in the Adventurer's Log"} />
+        <Spotlight label={data.clueGains ? `Clue scrollers of the ${period}` : 'Top clue scrollers'} icon="clues"
+          podium={v.clueScrollers} onPick={onPickClue} value={clueValue}
+          sub={() => (data.clueGains ? 'clue scrolls completed, from the hiscores' : 'clue scrolls completed, all time')} />
       </div>
+      {pick && <SpotlightDetail pick={pick} color={RANK_COLORS[pick.place]} onClose={closePick} onOpenGroup={onOpenGroup} />}
 
       {data.plugin?.connectedPlayers > 0 && <PluginStrip plugin={data.plugin} period={period} periodWord={periodWord} />}
 

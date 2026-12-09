@@ -12,6 +12,9 @@
  * never per group, mode or size. Left out entirely: the demo group, custom (non-Group-Ironman) and dev-only groups.
  * Unlisted groups count in the numbers but are never named (they are sent without id and name).
  *
+ * One listed group's breakdown (XP per skill, boss kills per boss, and each member's share of both) is kept beside the
+ * stats rather than sent in them, so the page stays small: globalGroupDetail(id) serves it to the spotlight cards' pop-over.
+ *
  * "This week", "this month" and "this year" (7, 30 and 365 days) count back from the newest daily snapshot (normally today), so the page still makes
  * sense if a sync is late. The result is built once and kept for 10 minutes.
  */
@@ -22,7 +25,7 @@ const { slugFor } = require('../utils/groupSlugs');   // the group's address nam
 const CACHE_MS = 10 * 60 * 1000;
 const ONLINE_MS = 5 * 60 * 1000;  // "online now": the plugin was heard from in the last 5 minutes
 const RECENT_MAX = 150;           // newest 99s/120s and drops sent for the lists (the counts use all of them)
-let cache = null;                 // { at, value }
+let cache = null;                 // { at, value, details }
 
 const dayBefore = (isoDate, days) => new Date(Date.parse(isoDate + 'T00:00:00Z') - days * 86400000).toISOString().slice(0, 10);
 const parseJson = s => { try { return JSON.parse(s); } catch { return null; } };
@@ -38,7 +41,13 @@ const batchKills = text => {
   return m ? Math.max(1, parseInt(m[1].replace(/,/g, ''), 10) || 1) : 1;
 };
 
-function build() {
+// What one listed group did in each period, for the spotlight pop-over. Numbers keyed by name: skill, boss or player.
+const emptyDetail = () => ({
+  skills: { week: {}, month: {}, year: {} }, bosses: { week: {}, month: {}, year: {} },
+  memberXp: { week: {}, month: {}, year: {} }, memberKills: { week: {}, month: {}, year: {} },
+});
+
+function buildAll() {
   const isV2 = hasColumn('groups', 'is_demo');
   // groups that count: real Group Ironman groups (in 2.0 not the demo)
   const groups = db.prepare(`
@@ -59,6 +68,9 @@ function build() {
   const players = db.prepare('SELECT id, rsn, group_id, stats_json FROM players').all().filter(p => groupById.has(p.group_id));
   const playerById = new Map(players.map(p => [p.id, p]));
   const groupOf = id => groupById.get(playerById.get(id)?.group_id);
+  // the per-group breakdown, only for listed groups (unlisted ones are never named, so never looked up)
+  const details = new Map();
+  const detailOf = g => (g.unlisted ? null : (details.get(g.id) ?? details.set(g.id, emptyDetail()).get(g.id)));
   // XP per skill and boss kills, per mode and size: "regular|5" -> { skills: { week, month, year }, bosses: { week, month, year } }
   const buckets = {};
   const bucket = g => (buckets[g.type + '|' + g.size] ??= { type: g.type, size: g.size, skills: periodsEmpty(), bosses: periodsEmpty() });
@@ -94,13 +106,16 @@ function build() {
       if (!now?.Overall || !b?.total_xp) continue;            // a failed sync (0 XP) would look like a huge gain
       const gain = Math.max(0, now.Overall - b.total_xp);
       playerGain[key].set(p.id, gain);
+      const g = groupById.get(p.group_id);
+      const det = gain > 0 ? detailOf(g) : null;
+      if (det) det.memberXp[key][p.rsn] = gain;
       const old = parseJson(b.skills_json);
       if (old && gain > 0) {
-        const sk = bucket(groupById.get(p.group_id)).skills[key];
+        const sk = bucket(g).skills[key];
         for (const [skill, xp] of Object.entries(now)) {
           if (skill === 'Overall') continue;
           const d = xp - (old[skill]?.xp ?? xp);
-          if (d > 0) add(sk, skill, d);
+          if (d > 0) { add(sk, skill, d); if (det) add(det.skills[key], skill, d); }
         }
       }
     }
@@ -157,7 +172,12 @@ function build() {
     for (const r of rows) {
       const g = groupOf(r.player_id); if (!g) continue;
       const boss = BOSS_KILL_PATTERNS.find(b => b.pattern.test(r.text + ' ' + (r.details || '')));
-      if (boss) { const n = batchKills(r.text); add(bucket(g).bosses[key], boss.label, n); g.bossKills[key] += n; }
+      if (!boss) continue;
+      const n = batchKills(r.text);
+      add(bucket(g).bosses[key], boss.label, n);
+      g.bossKills[key] += n;
+      const det = detailOf(g);
+      if (det) { add(det.bosses[key], boss.label, n); add(det.memberKills[key], playerById.get(r.player_id).rsn, n); }
     }
   }
 
@@ -235,14 +255,35 @@ function build() {
       year: pluginPeriod(periods.year),
     };
   }
-  return out;
+  return { value: out, details };
+}
+
+const build = () => buildAll().value;
+
+function fresh() {
+  if (!cache || Date.now() - cache.at >= CACHE_MS) cache = { at: Date.now(), ...buildAll() };
+  return cache;
 }
 
 function globalStats() {
-  if (cache && Date.now() - cache.at < CACHE_MS) return cache.value;
-  const value = build();
-  cache = { at: Date.now(), value };
-  return value;
+  return fresh().value;
 }
 
-module.exports = { globalStats, _build: build, _clearCache: () => { cache = null; } };
+// { group, periods, skills, bosses, memberXp, memberKills } for a listed group, each list as [name, number] pairs,
+// largest first, per period ({ week, month, year }); null for an unknown or unlisted group.
+function globalGroupDetail(id) {
+  const { value, details, at } = fresh();
+  const group = value.groups.find(g => g.id === id);
+  if (!group) return null;
+  const d = details.get(id) ?? emptyDetail();         // a listed group with nothing gained yet: empty lists
+  const sorted = byPeriod => Object.fromEntries(Object.entries(byPeriod)
+    .map(([k, m]) => [k, Object.entries(m).sort((a, b) => b[1] - a[1])]));
+  return {
+    updatedAt: new Date(at).toISOString(),
+    group: { id: group.id, name: group.name, slug: group.slug, type: group.type, size: group.size, members: group.members },
+    periods: value.periods,
+    skills: sorted(d.skills), bosses: sorted(d.bosses), memberXp: sorted(d.memberXp), memberKills: sorted(d.memberKills),
+  };
+}
+
+module.exports = { globalStats, globalGroupDetail, _build: build, _clearCache: () => { cache = null; } };

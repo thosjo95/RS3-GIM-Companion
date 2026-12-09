@@ -2,7 +2,7 @@
 // The answer is about 200 KB of JSON; this server has no compression middleware, so it is gzipped here (about 36 KB).
 const express = require('express');
 const zlib = require('zlib');
-const { globalStats } = require('../services/globalStats');
+const { globalStats, globalGroupDetail } = require('../services/globalStats');
 
 const router = express.Router();
 let packed = { stats: null, json: null, gz: null };
@@ -27,6 +27,22 @@ router.get('/stats', (req, res) => {
   } catch (err) {
     console.error('[global] stats failed:', err.message);
     res.status(500).json({ error: 'Could not build the global stats' });
+  }
+});
+
+// GET /api/global/group/:id: one listed group's skills, bosses and members per period, for the spotlight pop-over.
+// Built with the stats above (same 10-minute copy, public data only); unlisted and unknown groups are 404.
+router.get('/group/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid group id' });
+  try {
+    const detail = globalGroupDetail(id);
+    if (!detail) return res.status(404).json({ error: 'Group not found' });
+    res.set('Cache-Control', 'no-cache');
+    res.json(detail);
+  } catch (err) {
+    console.error('[global] group detail failed:', err.message);
+    res.status(500).json({ error: 'Could not load this group' });
   }
 });
 

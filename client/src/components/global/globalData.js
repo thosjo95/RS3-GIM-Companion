@@ -13,3 +13,15 @@ export function loadGlobalStats() {
   cached = { at: Date.now(), promise };
   return promise;
 }
+
+// One group's breakdown for the spotlight pop-over (skills, bosses, members per period), kept for a minute per group
+// so opening the same card twice does not ask the server again.
+const detailCache = new Map();    // id -> { at, promise }
+
+export function loadGroupDetail(id) {
+  const hit = detailCache.get(id);
+  if (hit && Date.now() - hit.at < 60_000) return hit.promise;
+  const promise = api.getGlobalGroupDetail(id).catch(err => { detailCache.delete(id); throw err; });
+  detailCache.set(id, { at: Date.now(), promise });
+  return promise;
+}

@@ -724,6 +724,15 @@ a.gl-row { color: inherit; text-decoration: none; cursor: pointer; }
 .gl-place { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%;
   font-size: 12px; font-weight: 800; color: #1a1208; background: var(--place); box-shadow: 0 0 0 2px rgba(0,0,0,0.35), 0 0 10px color-mix(in srgb, var(--place) 45%, transparent); }
 .gl-place-sm { width: 18px; height: 18px; font-size: 11px; }
+/* the pop-over a spotlight place opens: what that group did (skills, bosses or clue tiers, then its members) */
+.gl-pop-backdrop { animation: glFade 0.15s ease-out; backdrop-filter: blur(2px); }
+.gl-pop { max-width: 440px; animation: glPop 0.18s ease-out; }
+.gl-pop .modal-body { max-height: 65vh; }
+.gl-pop-heading { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--gold); margin-bottom: 6px; }
+.gl-pop-row { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+@keyframes glFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes glPop { from { opacity: 0; transform: translateY(8px) scale(0.97); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .gl-pop-backdrop, .gl-pop { animation: none; } }
 .gl-plugin { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 16px; }
 @media (max-width: 1350px) { .gl-plugin { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 700px) { .gl-plugin { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
