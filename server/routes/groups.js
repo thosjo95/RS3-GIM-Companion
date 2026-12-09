@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const router = express.Router();
 const db = require('../database');
 const { slugFor, idForSlug } = require('../utils/groupSlugs');
-const { fetchHiscores, calcCombatLevel } = require('../services/runescape');
+const { fetchHiscores, calcCombatLevel, sanitizeRSN } = require('../services/runescape');
 const { hashPassword, verifyGroupPassword, checkGroupAuth } = require('../utils/auth');
 const { sendTestWebhook, isValidDiscordWebhookUrl, DEFAULT_EVENTS } = require('../services/discord');
 const { createRateLimiter } = require('../utils/rateLimit');
@@ -101,9 +101,22 @@ function extractMembers(obj) {
 
 // Shared helper: scrape current member list from RS3 GIM hiscores page.
 // Returns array of { rsn, totalXp, totalLevel } or null if extraction failed.
-async function scrapeGroupMembers(name, type, size) {
+// Names are cleaned with sanitizeRSN: Jagex's page writes some names with a non-breaking space
+// ("GIM" + U+00A0 + "Creoza"), which would never match the same name typed with a normal space.
+async function scrapeGroupMembers(name, type) {
+  const members = await scrapeGroupMembersRaw(name, type);
+  if (!members) return null;
+  const seen = new Set();
+  return members
+    .map(m => ({ ...m, rsn: sanitizeRSN(m.rsn) }))
+    .filter(m => m.rsn && !seen.has(m.rsn.toLowerCase()) && seen.add(m.rsn.toLowerCase()));
+}
+
+// Jagex's group page is /hiscores/group-ironman/<type>/group/<name> (no group size in the path;
+// the old /<type>/<size>/<name> address returns 404 for every group).
+async function scrapeGroupMembersRaw(name, type) {
   const encoded = encodeURIComponent(name.trim());
-  const url = `https://rs.runescape.com/hiscores/group-ironman/${type}/${size}/${encoded}`;
+  const url = `https://rs.runescape.com/hiscores/group-ironman/${type}/group/${encoded}`;
   const resp = await fetch(url, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -185,7 +198,7 @@ router.get('/lookup', lookupLimiter, async (req, res) => {
   if (type === 'custom') return res.status(400).json({ error: 'Custom groups cannot be looked up on hiscores. Use manual member entry.' });
 
   try {
-    const members = await scrapeGroupMembers(name.trim(), type, size);
+    const members = await scrapeGroupMembers(name.trim(), type);
     if (members?.length) return res.json({ found: true, groupName: name.trim(), type, size: Number(size), members });
     return res.json({ found: false, error: `No group data found in the RS3 hiscores page for "${name.trim()}" (${type}, ${size} members).` });
   } catch (err) {
@@ -202,10 +215,9 @@ router.post('/:id/refresh-roster', lookupLimiter, async (req, res) => {
   if (!group.group_rsn) return res.status(400).json({ error: 'No group RSN stored — cannot look up on hiscores.' });
 
   const type = group.gim_type ?? 'regular';
-  const size = group.gim_size ?? 5;
 
   try {
-    const freshMembers = await scrapeGroupMembers(group.group_rsn, type, size);
+    const freshMembers = await scrapeGroupMembers(group.group_rsn, type);
     if (!freshMembers?.length) {
       return res.status(502).json({ error: 'Could not extract member list from RS3 hiscores. Try again in a moment.' });
     }
